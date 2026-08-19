@@ -38,7 +38,7 @@ DB_FILE = os.path.join(DATA_FOLDER, "otp.db")
 JSON_FILE = os.path.join(DATA_FOLDER, "otp_log.json")
 
 # ================= CONFIG =================
-BOT_TOKEN = "8922846379:AAHBqZi2-_kfdq876qT0N0PJ9oqlphMgeIk"
+BOT_TOKEN = "8692281184:AAHdSpi7up-RBVW0IKffZm74AKBScOuhm5E"
 ADMIN_IDS = [8744359777]
 
 # NEW URLS
