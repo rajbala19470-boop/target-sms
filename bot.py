@@ -38,7 +38,7 @@ DB_FILE = os.path.join(DATA_FOLDER, "otp.db")
 JSON_FILE = os.path.join(DATA_FOLDER, "otp_log.json")
 
 # ================= CONFIG =================
-BOT_TOKEN = "8922846379:AAF8RYN_XyCAXcRj6mIg790KNHXwlK6e5zw"
+BOT_TOKEN = "8922846379:AAHBqZi2-_kfdq876qT0N0PJ9oqlphMgeIk"
 ADMIN_IDS = [8744359777]
 
 # NEW URLS
@@ -47,7 +47,7 @@ STATS_URL = "http://51.75.55.16/ints/client/SMSCDRStats"
 USERNAME = "rakesh12"
 PASSWORD = "rakesh12"
 
-API_PORT = 3688
+API_PORT = 3798
 API_HOST = "127.0.0.1"
 REFRESH_INTERVAL = 3  # 3 সেকেন্ড (একটু বাড়ালাম)
 
