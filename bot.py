@@ -29,7 +29,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ================= FOLDER =================
-DATA_FOLDER = "IOS_PANEL_DATA"
+DATA_FOLDER = "TARGET_PANEL_DATA"
 if not os.path.exists(DATA_FOLDER):
     os.makedirs(DATA_FOLDER)
 
@@ -38,7 +38,7 @@ DB_FILE = os.path.join(DATA_FOLDER, "otp.db")
 JSON_FILE = os.path.join(DATA_FOLDER, "otp_log.json")
 
 # ================= CONFIG =================
-BOT_TOKEN = "8901961818:AAFbhaZIoY13b1nmcuhLOoBpK0M9zgFUJgs"
+BOT_TOKEN = "8922846379:AAF8RYN_XyCAXcRj6mIg790KNHXwlK6e5zw"
 ADMIN_IDS = [8744359777]
 
 # NEW URLS
@@ -47,7 +47,7 @@ STATS_URL = "http://51.75.55.16/ints/client/SMSCDRStats"
 USERNAME = "rakesh12"
 PASSWORD = "rakesh12"
 
-API_PORT = 3672
+API_PORT = 3688
 API_HOST = "127.0.0.1"
 REFRESH_INTERVAL = 3  # 3 সেকেন্ড (একটু বাড়ালাম)
 
