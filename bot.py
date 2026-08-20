@@ -7,6 +7,8 @@ import sqlite3
 import logging
 import threading
 import secrets
+import socket
+import time
 from datetime import datetime, timedelta
 from flask import Flask, request, jsonify
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -15,13 +17,6 @@ from playwright.async_api import async_playwright
 from bs4 import BeautifulSoup
 
 # ================= LOGGING =================
-logging.getLogger("telegram").setLevel(logging.ERROR)
-logging.getLogger("httpx").setLevel(logging.ERROR)
-logging.getLogger("httpcore").setLevel(logging.ERROR)
-logging.getLogger("apscheduler").setLevel(logging.ERROR)
-logging.getLogger("urllib3").setLevel(logging.ERROR)
-logging.getLogger("werkzeug").setLevel(logging.ERROR)
-
 logging.basicConfig(
     format="%(asctime)s - %(message)s",
     level=logging.INFO
@@ -29,7 +24,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ================= FOLDER =================
-DATA_FOLDER = "TARGET_PANEL_DATA"
+DATA_FOLDER = "TARGET_SMS_DATA"
 if not os.path.exists(DATA_FOLDER):
     os.makedirs(DATA_FOLDER)
 
@@ -41,34 +36,22 @@ JSON_FILE = os.path.join(DATA_FOLDER, "otp_log.json")
 BOT_TOKEN = "8692281184:AAHdSpi7up-RBVW0IKffZm74AKBScOuhm5E"
 ADMIN_IDS = [8744359777]
 
-# NEW URLS
 LOGIN_URL = "http://51.75.55.16/ints/login"
 STATS_URL = "http://51.75.55.16/ints/client/SMSCDRStats"
 USERNAME = "rakesh12"
 PASSWORD = "rakesh12"
 
-API_PORT = 3798
+API_PORT = 6756
 API_HOST = "127.0.0.1"
-REFRESH_INTERVAL = 3  # 3 সেকেন্ড (একটু বাড়ালাম)
+REFRESH_INTERVAL = 5
 
-# ================= SELF RESTART SYSTEM =================
+# ================= BROWSER CONFIG =================
+HEADLESS = False
+SLOW_MO = 300
+
+# ================= WATCHDOG =================
 last_success_time = datetime.now()
 RESTART_TIMEOUT = 60
-
-def restart_script():
-    """Script টি রিস্টার্ট করে।"""
-    logger.info("🔄 Script রিস্টার্ট হচ্ছে (inactivity detected)...")
-    python = sys.executable
-    os.execl(python, python, *sys.argv)
-
-async def watchdog_task():
-    """চেক করে বট আটকে আছে কিনা, আটকে থাকলে রিস্টার্ট করে।"""
-    global last_success_time
-    while True:
-        await asyncio.sleep(10)
-        if (datetime.now() - last_success_time).total_seconds() > RESTART_TIMEOUT:
-            logger.error(f"❌ {RESTART_TIMEOUT} সেকেন্ড ধরে কোনো কার্যকলাপ নেই! রিস্টার্ট হচ্ছে...")
-            restart_script()
 
 # ================= COUNTRY MAP =================
 COUNTRY_CODE_MAP = {
@@ -460,12 +443,11 @@ def append_to_json_log(entry):
     except Exception as e:
         logger.error(f"❌ JSON write failed: {e}")
 
-# ================= OTP EXTRACTION (IMPROVED) =================
+# ================= OTP EXTRACTION =================
 def extract_otp_from_sms(sms_text):
     if not sms_text:
         return None
     text = ' '.join(sms_text.split())
-    logger.info(f"🔍 Extracting OTP from: {text[:200]}...")
     
     patterns = [
         (r'#(\d{4,8})\b', None),
@@ -485,21 +467,16 @@ def extract_otp_from_sms(sms_text):
             if expected_len:
                 digits = ''.join(match.groups())
                 if len(digits) == expected_len and digits.isdigit():
-                    logger.info(f"✅ OTP found: {digits}")
                     return digits
             else:
                 if len(match.groups()) > 1:
                     digits = ''.join(match.groups())
                     if digits.isdigit():
-                        logger.info(f"✅ OTP found: {digits}")
                         return digits
                 else:
                     digits = match.group(1) if match.groups() else match.group(0)
                     if digits.isdigit():
-                        logger.info(f"✅ OTP found: {digits}")
                         return digits
-    
-    logger.info(f"⚠️ No OTP found in: {text[:100]}")
     return None
 
 def detect_service_from_sms(msg):
@@ -533,181 +510,206 @@ def detect_service_from_sms(msg):
                 return srv
     return "UNKNOWN"
 
-# ================= LOGIN & COOKIE =================
-async def login_and_save_cookie(playwright):
-    browser = await playwright.chromium.launch(
-        headless=True,
-        slow_mo=0,
-        args=["--disable-blink-features=AutomationControlled"]
-    )
-    context = await browser.new_context()
-    page = await context.new_page()
+# ================= WATCHDOG =================
+def restart_script():
+    logger.info("🔄 Script restarting (inactivity detected)...")
+    python = sys.executable
+    os.execl(python, python, *sys.argv)
 
-    logger.info("🌐 Opening login page...")
-    await page.goto(LOGIN_URL, wait_until="domcontentloaded")
-    await page.wait_for_timeout(1000)
-
-    logger.info("✍️ Filling credentials...")
-    await page.locator("input[type='text']").first.fill(USERNAME)
-    await page.locator("input[type='password']").fill(PASSWORD)
-
-    logger.info("🧩 Solving captcha...")
-    captcha_text = await page.locator("body").inner_text()
-    match = re.search(r"(\d+)\s*\+\s*(\d+)", captcha_text)
-    if not match:
-        logger.error("❌ Captcha not found")
-        await browser.close()
-        return False
-    answer = int(match.group(1)) + int(match.group(2))
-    logger.info(f"✅ Captcha answer: {answer}")
-    await page.locator("input").last.fill(str(answer))
-
-    logger.info("🚀 Clicking login button...")
-    await page.locator("button").click()
-    await page.wait_for_timeout(5000)
-
-    if "login" in page.url.lower():
-        logger.error("❌ Login failed – still on login page")
-        await browser.close()
-        return False
-
-    logger.info("✅ Login successful!")
-    await context.storage_state(path=COOKIE_FILE)
-    logger.info(f"🍪 Cookies saved to {COOKIE_FILE}")
-    await browser.close()
-    return True
-
-# ================= LOAD STATS WITH SHOW REPORT BUTTON =================
-async def load_stats_with_cookie(playwright):
+async def watchdog_task():
     global last_success_time
-    
-    if not os.path.exists(COOKIE_FILE):
-        logger.warning("⚠️ Cookie file not found")
-        return False, None
+    while True:
+        await asyncio.sleep(10)
+        if (datetime.now() - last_success_time).total_seconds() > RESTART_TIMEOUT:
+            logger.error(f"❌ No activity for {RESTART_TIMEOUT} seconds! Restarting...")
+            restart_script()
 
+# ================= LOGIN & STAY ON STATS PAGE =================
+async def login_and_go_to_stats(playwright):
+    global last_success_time, page, context, browser
+    
+    logger.info("🚀 Launching browser...")
+    
     browser = await playwright.chromium.launch(
-        headless=True,
-        slow_mo=0,
-        args=["--disable-blink-features=AutomationControlled"]
+        headless=HEADLESS,
+        slow_mo=SLOW_MO,
+        args=[
+            "--disable-blink-features=AutomationControlled",
+            "--no-sandbox",
+            "--disable-setuid-sandbox",
+            "--disable-dev-shm-usage"
+        ]
     )
-    context = await browser.new_context(storage_state=COOKIE_FILE)
+    context = await browser.new_context(
+        viewport={'width': 1280, 'height': 720}
+    )
     page = await context.new_page()
 
     try:
-        logger.info("🔄 Loading SMS CDR Stats page...")
-        await page.goto(STATS_URL, wait_until="networkidle", timeout=30000)
-        await page.wait_for_timeout(2000)
-        
-        # 🎯 CRITICAL: Click the "Show Report" button (data='2')
-        logger.info("🖱️ Clicking 'Show Report' button...")
-        try:
-            # Try to find and click the Show Report button
-            show_report_btn = await page.query_selector("input#sbutton[data='2']")
-            if show_report_btn:
-                await show_report_btn.click()
-                logger.info("✅ Show Report button clicked successfully!")
-                # Wait for AJAX to load data
-                await page.wait_for_timeout(3000)
-            else:
-                logger.warning("⚠️ Show Report button not found, trying alternative selector...")
-                # Alternative: try to find by value
-                show_report_btn = await page.query_selector("input[type='submit'][value='Show Report']")
-                if show_report_btn:
-                    await show_report_btn.click()
-                    logger.info("✅ Show Report button clicked (alternative selector)!")
-                    await page.wait_for_timeout(3000)
-                else:
-                    logger.warning("⚠️ Could not find Show Report button, proceeding anyway...")
-        except Exception as e:
-            logger.warning(f"⚠️ Error clicking Show Report button: {e}")
-            # Continue anyway - maybe data is already loaded
+        logger.info(f"🌐 Navigating to login: {LOGIN_URL}")
+        await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
+        logger.info("✅ Login page loaded!")
 
-        # Wait for table to populate
-        await page.wait_for_timeout(2000)
+        # ===== USERNAME =====
+        logger.info("✍️ Filling username: rakesh12")
+        await page.fill("input[name='username']", USERNAME)
         
-        # Get the updated HTML
+        # ===== PASSWORD =====
+        logger.info("✍️ Filling password: rakesh12")
+        await page.fill("input[name='password']", PASSWORD)
+        
+        # ===== CAPTCHA =====
+        logger.info("🧩 Looking for captcha...")
+        body = await page.inner_text("body")
+        match = re.search(r"What is\s*(\d+)\s*\+\s*(\d+)\s*=\s*\?", body)
+        if not match:
+            match = re.search(r"(\d+)\s*\+\s*(\d+)\s*=\s*\?", body)
+        if not match:
+            match = re.search(r"(\d+)\s*\+\s*(\d+)", body)
+        
+        if match:
+            answer = int(match.group(1)) + int(match.group(2))
+            logger.info(f"✅ Captcha: {match.group(1)} + {match.group(2)} = {answer}")
+            await page.fill("input[name='capt']", str(answer))
+            logger.info(f"✅ Captcha filled: {answer}")
+        else:
+            logger.warning("⚠️ Captcha not found!")
+        
+        # ===== LOGIN =====
+        logger.info("🚀 Clicking login button...")
+        await page.click("button.login100-form-btn")
+        await page.wait_for_timeout(5000)
+        
+        current_url = page.url
+        logger.info(f"📍 Current URL: {current_url}")
+        
+        if "login" in current_url.lower():
+            logger.error("❌ Login failed!")
+            await page.screenshot(path=os.path.join(DATA_FOLDER, "login_failed.png"))
+            await browser.close()
+            return False
+        
+        logger.info("✅ Login successful!")
+        await context.storage_state(path=COOKIE_FILE)
+        logger.info(f"🍪 Cookies saved: {COOKIE_FILE}")
+        
+        # ===== GO TO STATS PAGE AND STAY THERE =====
+        logger.info(f"🌐 Going to stats page: {STATS_URL}")
+        await page.goto(STATS_URL, wait_until="networkidle", timeout=30000)
+        logger.info("✅ Stats page loaded - WILL STAY HERE FOREVER!")
+        
+        # Click Show Report once initially
+        logger.info("🖱️ Initial Show Report click...")
+        try:
+            show_btn = await page.query_selector("input#sbutton[data='2']")
+            if not show_btn:
+                show_btn = await page.query_selector("input[type='submit'][value='Show Report']")
+            if show_btn:
+                await show_btn.click()
+                logger.info("✅ Initial Show Report clicked")
+                await page.wait_for_timeout(3000)
+        except Exception as e:
+            logger.warning(f"⚠️ Initial Show Report error: {e}")
+        
+        last_success_time = datetime.now()
+        return True
+
+    except Exception as e:
+        logger.error(f"❌ Login error: {e}")
+        try:
+            await page.screenshot(path=os.path.join(DATA_FOLDER, "login_error.png"))
+        except:
+            pass
+        await browser.close()
+        return False
+
+# ================= CLICK SHOW REPORT & GET OTP (STAY ON PAGE) =================
+async def click_show_report_and_get_otp():
+    global last_success_time, page
+    
+    if page is None:
+        logger.error("❌ Page not initialized!")
+        return False, None
+
+    try:
+        # Click Show Report button
+        logger.info("🖱️ Clicking Show Report...")
+        show_btn = await page.query_selector("input#sbutton[data='2']")
+        if not show_btn:
+            show_btn = await page.query_selector("input[type='submit'][value='Show Report']")
+        
+        if show_btn:
+            await show_btn.click()
+            logger.info("✅ Show Report clicked")
+            await page.wait_for_timeout(3000)
+        else:
+            logger.warning("⚠️ Show Report button not found")
+            return False, None
+
+        # Get HTML from current page
         html = await page.content()
         soup = BeautifulSoup(html, 'html.parser')
-        
-        # Find the DataTable
+
+        # Find table
         table = soup.select_one('table#dt')
         if not table:
             table = soup.select_one('table.data-tbl-boxy')
         if not table:
             table = soup.find('table')
-        
         if not table:
-            logger.warning("⚠️ No table found on page. Possibly no data.")
-            await browser.close()
+            logger.warning("⚠️ No table found")
             return False, None
 
-        # Get tbody
         tbody = table.find('tbody')
         if not tbody:
-            logger.warning("⚠️ No tbody found in table.")
-            await browser.close()
+            logger.warning("⚠️ No tbody found")
             return False, None
 
         rows = tbody.find_all('tr')
-        
-        # Remove the last row (it contains totals)
+        # Remove last row (totals)
         if rows and len(rows) > 0:
-            last_row = rows[-1]
-            # Check if it's the total row (might be hidden but still in HTML)
-            rows = rows[:-1]  # Remove last row
-        
+            rows = rows[:-1]
+
         total_rows = len(rows)
-        logger.info(f"📊 Found {total_rows} data rows in table.")
+        logger.info(f"📊 Found {total_rows} data rows")
 
         if total_rows == 0:
-            logger.info("ℹ️ Table found but no data rows. No OTPs yet.")
-            await browser.close()
+            logger.info("ℹ️ No data rows")
+            last_success_time = datetime.now()
             return True, []
 
-        # Process rows
         results = []
         otp_count = 0
-        
+
         for row in rows:
             cols = row.find_all('td')
-            if len(cols) < 5:  # At least Date, Range, Number, CLI, SMS
+            if len(cols) < 5:
                 continue
             
-            # Skip empty rows or total rows
-            first_text = cols[0].get_text(strip=True) if len(cols) > 0 else ""
+            first_text = cols[0].get_text(strip=True)
             if not first_text or "Total" in first_text:
                 continue
-            
+
             try:
                 date = cols[0].get_text(strip=True)
                 range_val = cols[1].get_text(strip=True) if len(cols) > 1 else ""
                 number = cols[2].get_text(strip=True) if len(cols) > 2 else ""
                 cli = cols[3].get_text(strip=True) if len(cols) > 3 else ""
                 sms = cols[4].get_text(strip=True) if len(cols) > 4 else ""
-                
-                # Skip if number or sms is empty
+
                 if not number or not sms:
                     continue
-                
-                logger.info(f"📝 Processing SMS: {sms[:150]}...")
-                
-                # Extract OTP
+
+                logger.info(f"📝 SMS: {sms[:150]}...")
                 otp = extract_otp_from_sms(sms)
                 if not otp:
                     continue
-                
+
                 otp_count += 1
-                
-                # Detect service
-                if cli and cli.strip() and cli.upper() not in ["UNKNOWN", "SERVICE", ""]:
-                    service = cli.strip()
-                else:
-                    service = detect_service_from_sms(sms)
-                
-                # Get country code
+                service = cli.strip() if cli and cli.strip() and cli.upper() not in ["UNKNOWN", "SERVICE", ""] else detect_service_from_sms(sms)
                 country = range_val if range_val else "Unknown"
                 country_code = get_country_code(country)
-                
+
                 msg_id = f"{date}_{number}_{otp}"
                 results.append({
                     "id": msg_id,
@@ -719,44 +721,49 @@ async def load_stats_with_cookie(playwright):
                     "sms": sms,
                     "otp": otp
                 })
-                
-            except Exception as row_error:
-                logger.error(f"⚠️ Error processing row: {row_error}")
+            except Exception as e:
+                logger.error(f"⚠️ Row error: {e}")
                 continue
 
-        if total_rows > 0:
-            logger.info(f"✅ Data rows loaded: {total_rows}")
-            logger.info(f"🔑 Extracted {otp_count} OTPs")
-        else:
-            logger.info("ℹ️ No data rows found")
-
+        logger.info(f"✅ {total_rows} rows, {otp_count} OTPs extracted")
         last_success_time = datetime.now()
-        await browser.close()
         return True, results
 
     except Exception as e:
-        logger.error(f"❌ Error loading with cookie: {e}")
+        logger.error(f"❌ Stats error: {e}")
+        # Check if redirected to login
         try:
-            if "login" in page.url.lower():
-                logger.warning("⚠️ Redirected to login – cookie expired")
+            current_url = page.url
+            if "login" in current_url.lower():
+                logger.warning("⚠️ Redirected to login - cookie expired")
+                return "login_required", None
         except:
             pass
-        await browser.close()
         return False, None
 
-# ================= MONITOR LOOP =================
-async def monitor_loop(application):
-    global last_success_time
+# ================= MONITOR LOOP (STAY ON PAGE) =================
+async def monitor_loop():
+    global last_success_time, page, browser, context
     
     playwright = await async_playwright().start()
 
-    if not os.path.exists(COOKIE_FILE):
-        logger.info("🔑 First-time login – creating cookie...")
-        success = await login_and_save_cookie(playwright)
-        if not success:
-            logger.error("❌ Initial login failed. Exiting monitor loop.")
-            return
-        last_success_time = datetime.now()
+    # Initial login and go to stats page
+    login_attempts = 0
+    while True:
+        login_attempts += 1
+        logger.info(f"🔑 Login attempt #{login_attempts}...")
+        success = await login_and_go_to_stats(playwright)
+        if success:
+            logger.info("✅ Login successful! Now on SMSCDRStats page.")
+            logger.info("🔄 Will stay on this page and keep clicking Show Report!")
+            last_success_time = datetime.now()
+            break
+        else:
+            logger.error(f"❌ Login attempt {login_attempts} failed")
+            if login_attempts >= 5:
+                logger.critical("❌ Too many login failures. Exiting.")
+                return
+            await asyncio.sleep(10)
 
     consecutive_failures = 0
     cycle_count = 0
@@ -764,10 +771,30 @@ async def monitor_loop(application):
     while True:
         try:
             cycle_count += 1
-            logger.info(f"🔄 Monitor cycle #{cycle_count} started...")
-            success, data = await load_stats_with_cookie(playwright)
+            logger.info(f"🔄 Monitor cycle #{cycle_count}...")
+            
+            # Click Show Report and get OTP (stays on same page)
+            result, data = await click_show_report_and_get_otp()
 
-            if success:
+            if result == "login_required":
+                logger.warning("⚠️ Login required! Re-logging...")
+                if os.path.exists(COOKIE_FILE):
+                    os.remove(COOKIE_FILE)
+                # Close old browser
+                if browser:
+                    await browser.close()
+                # Re-login
+                success = await login_and_go_to_stats(playwright)
+                if success:
+                    logger.info("✅ Re-login successful!")
+                    last_success_time = datetime.now()
+                    consecutive_failures = 0
+                else:
+                    logger.error("❌ Re-login failed")
+                await asyncio.sleep(REFRESH_INTERVAL)
+                continue
+
+            if result == True:
                 consecutive_failures = 0
                 last_success_time = datetime.now()
                 if data and len(data) > 0:
@@ -796,42 +823,29 @@ async def monitor_loop(application):
                             "full_message": entry["sms"]
                         })
                         new_count += 1
-                        logger.info(f"💾 New OTP stored: {entry['otp']} for {entry['number']}")
+                        logger.info(f"💾 New OTP: {entry['otp']} for {entry['number']}")
                     if new_count:
-                        logger.info(f"📤 Total {new_count} new OTPs stored.")
+                        logger.info(f"📤 {new_count} new OTPs stored")
                     else:
-                        logger.info("🔄 No new OTPs found.")
+                        logger.info("🔄 No new OTPs")
                 else:
-                    logger.info("🔄 No OTPs found, checking again...")
+                    logger.info("🔄 No OTPs found")
             else:
                 consecutive_failures += 1
-                logger.warning(f"⚠️ Cookie load failed ({consecutive_failures} consecutive)")
-
+                logger.warning(f"⚠️ Click failed ({consecutive_failures})")
                 if consecutive_failures >= 3:
-                    logger.info("🔄 Re-login triggered (3 consecutive failures)...")
-                    if os.path.exists(COOKIE_FILE):
-                        os.remove(COOKIE_FILE)
-                    success = await login_and_save_cookie(playwright)
-                    if success:
-                        logger.info("✅ New cookie created.")
-                        last_success_time = datetime.now()
+                    logger.info("🔄 Attempting to reload page...")
+                    try:
+                        await page.reload()
+                        await page.wait_for_timeout(3000)
                         consecutive_failures = 0
-                    else:
-                        logger.error("❌ Re-login failed. Will retry later.")
+                    except Exception as e:
+                        logger.error(f"❌ Reload failed: {e}")
 
-            logger.info("🕛 Waiting for next check...")
             await asyncio.sleep(REFRESH_INTERVAL)
 
         except Exception as e:
-            logger.error(f"❌ Monitor loop error: {e}")
-            consecutive_failures += 1
-            if consecutive_failures >= 3:
-                logger.warning("⚠️ Too many errors, attempting to recreate cookie...")
-                if os.path.exists(COOKIE_FILE):
-                    os.remove(COOKIE_FILE)
-                await login_and_save_cookie(playwright)
-                last_success_time = datetime.now()
-                consecutive_failures = 0
+            logger.error(f"❌ Monitor error: {e}")
             await asyncio.sleep(REFRESH_INTERVAL)
 
 # ================= API SERVER =================
@@ -961,6 +975,7 @@ def check_token_api():
     })
 
 def start_api_server():
+    # API_PORT always stays 6756 - no port change on restart
     logger.info(f"🚀 Starting API server on {API_HOST}:{API_PORT}...")
     api_app.run(host=API_HOST, port=API_PORT, debug=False, use_reloader=False)
 
@@ -1226,12 +1241,18 @@ async def refresh_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def ignore_non_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return
 
+# ================= GLOBAL VARIABLES =================
+page = None
+browser = None
+context = None
+
 # ================= MAIN =================
 def main():
+    global page, browser, context
+    
     init_db()
     threading.Thread(target=start_api_server, daemon=True).start()
-    import time
-    time.sleep(1)
+    time.sleep(2)
     logger.info(f"🌐 API Server running on http://{API_HOST}:{API_PORT}")
 
     application = Application.builder().token(BOT_TOKEN).build()
@@ -1258,10 +1279,14 @@ def main():
     application.add_handler(MessageHandler(filters.ALL, ignore_non_admin), group=1)
 
     loop = asyncio.get_event_loop()
-    loop.create_task(monitor_loop(application))
+    loop.create_task(monitor_loop())
     loop.create_task(watchdog_task())
 
     logger.info("🚀 Bot started. Press Ctrl+C to stop.")
+    logger.info("👁️ Browser will open and STAY on SMSCDRStats page!")
+    logger.info("🔄 Will keep clicking Show Report every 5 seconds.")
+    logger.info("⏰ Watchdog: Restart if no activity for 60 seconds.")
+    logger.info(f"🔒 API Port: {API_PORT} (will stay same after restart)")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 if __name__ == "__main__":
