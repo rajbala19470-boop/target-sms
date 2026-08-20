@@ -24,7 +24,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ================= FOLDER =================
-DATA_FOLDER = "TARGET_SMS_DATA"
+DATA_FOLDER = "HADI_SMS_DATA"
 if not os.path.exists(DATA_FOLDER):
     os.makedirs(DATA_FOLDER)
 
