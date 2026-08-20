@@ -33,15 +33,15 @@ DB_FILE = os.path.join(DATA_FOLDER, "otp.db")
 JSON_FILE = os.path.join(DATA_FOLDER, "otp_log.json")
 
 # ================= CONFIG =================
-BOT_TOKEN = "8692281184:AAHdSpi7up-RBVW0IKffZm74AKBScOuhm5E"
+BOT_TOKEN = "8257092830:AAFAXHSaPPp9QCb9p1zC0NCtkY9Yt_c_EeI"
 ADMIN_IDS = [8744359777]
 
-LOGIN_URL = "http://51.75.55.16/ints/login"
-STATS_URL = "http://51.75.55.16/ints/client/SMSCDRStats"
-USERNAME = "rakesh12"
-PASSWORD = "rakesh12"
+LOGIN_URL = "http://smshadi.net/login"
+STATS_URL = "http://smshadi.net/agent/SMSCDRStats"
+USERNAME = "instagram_work"
+PASSWORD = "instagram_work"
 
-API_PORT = 6756
+API_PORT = 8976
 API_HOST = "127.0.0.1"
 REFRESH_INTERVAL = 5
 
